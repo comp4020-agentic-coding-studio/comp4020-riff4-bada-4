@@ -8,6 +8,7 @@ import {
   DARK_RATIO,
   BRIGHT_RATIO,
   KEYBOARD_BRIGHTNESS_STEP,
+  DEFAULT_MAX_VIBRATO_CENTS,
   frequencyForX,
   brightnessForY,
   filterFreqForT,
@@ -130,6 +131,20 @@ describe("vibrato mapping (pointer speed)", () => {
     expect(vibratoCentsForSpeed(100)).toBe(capped);
     expect(capped).toBeGreaterThan(0);
   });
+
+  it("lets a player reshape the depth the speed curve aims at", () => {
+    const speed = 0.8;
+    const shallow = vibratoCentsForSpeed(speed, 10);
+    const deep = vibratoCentsForSpeed(speed, 70);
+    expect(shallow).toBeGreaterThan(0);
+    expect(deep).toBeGreaterThan(shallow);
+    // Zero depth means pure pitch at any speed; the default matches the
+    // shipped one-parameter behaviour.
+    expect(vibratoCentsForSpeed(speed, 0)).toBe(0);
+    expect(vibratoCentsForSpeed(speed)).toBe(vibratoCentsForSpeed(speed, DEFAULT_MAX_VIBRATO_CENTS));
+    // A depth beyond the slider's range still clamps rather than running away.
+    expect(vibratoCentsForSpeed(speed, 9999)).toBeLessThanOrEqual(120);
+  });
 });
 
 describe("no scoring, no failure state", () => {
@@ -149,5 +164,49 @@ describe("no scoring, no failure state", () => {
     const pad = doc.querySelector("canvas");
     expect(pad).toBeTruthy();
     expect(pad?.hasAttribute("tabindex")).toBe(true);
+  });
+});
+
+describe("sound-shaping controls", () => {
+  const doc = new JSDOM(readFileSync(resolve("dist/index.html"), "utf8"))
+    .window.document;
+
+  it("exposes several parameters the pad itself doesn't reach", () => {
+    const sliders = doc.querySelectorAll<HTMLInputElement>("input[type='range'][data-sound]");
+    expect(sliders.length).toBeGreaterThanOrEqual(3);
+    const names = new Set(
+      Array.from(sliders, (slider) => slider.dataset.sound),
+    );
+    // Volume is the one control every instrument needs; resonance and the
+    // vibrato pair reshape tone live rather than only between notes.
+    expect(names.has("volume")).toBe(true);
+    expect(names.has("resonance")).toBe(true);
+    expect(names.has("vibrato-rate")).toBe(true);
+    expect(names.has("vibrato-depth")).toBe(true);
+  });
+
+  it("labels every slider for assistive tech", () => {
+    for (const slider of doc.querySelectorAll<HTMLInputElement>(
+      "input[type='range'][data-sound]",
+    )) {
+      const label =
+        slider.id && doc.querySelector(`label[for="${slider.id}"]`);
+      expect(label, `slider ${slider.id} needs a <label>`).toBeTruthy();
+    }
+  });
+
+  it("starts every slider at its shipped default", () => {
+    const defaults: Record<string, string> = {
+      volume: "50",
+      resonance: "0.8",
+      "vibrato-rate": "5.5",
+      "vibrato-depth": "40",
+    };
+    for (const [name, value] of Object.entries(defaults)) {
+      const slider = doc.querySelector<HTMLInputElement>(
+        `input[data-sound="${name}"]`,
+      );
+      expect(slider?.value, `${name} default`).toBe(value);
+    }
   });
 });

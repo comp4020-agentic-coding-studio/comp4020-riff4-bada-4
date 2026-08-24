@@ -2,6 +2,7 @@ import {
   SCALE,
   KEY_NOTES,
   VIBRATO_RATE_HZ,
+  DEFAULT_MAX_VIBRATO_CENTS,
   KEYBOARD_BRIGHTNESS_STEP,
   frequencyForX,
   brightnessForY,
@@ -16,6 +17,9 @@ interface Voice {
   lfo: OscillatorNode;
   lfoGain: GainNode;
   freq: number;
+  // Most recent travel speed in px/ms, kept so a depth-slider turn can
+  // recompute vibrato for voices already gliding (0 = still/held).
+  lastSpeed: number;
 }
 
 function required<T>(value: T | null, message: string): T {
@@ -33,6 +37,17 @@ const hint = document.querySelector<HTMLElement>('[data-testid="hint"]');
 let audioCtx: AudioContext | undefined;
 let master: GainNode | undefined;
 
+// The sound-shaping values the pad itself can't reach. Everything here used
+// to be a constant baked into the graph; the sliders rewrite these live.
+const settings = {
+  volume: 0.5,
+  resonance: 0.8,
+  vibratoRateHz: VIBRATO_RATE_HZ,
+  vibratoDepthCents: DEFAULT_MAX_VIBRATO_CENTS,
+  attackS: 0.04,
+  releaseS: 0.08,
+};
+
 // The audio graph can only start after a user gesture, so it's built lazily
 // on the first pointerdown/keydown rather than at page load.
 function getAudio(): { audio: AudioContext; bus: GainNode } {
@@ -41,7 +56,7 @@ function getAudio(): { audio: AudioContext; bus: GainNode } {
     const compressor = audioCtx.createDynamicsCompressor();
     compressor.connect(audioCtx.destination);
     master = audioCtx.createGain();
-    master.gain.value = 0.5;
+    master.gain.value = settings.volume;
     master.connect(compressor);
   }
   if (audioCtx.state === "suspended") void audioCtx.resume();
@@ -121,6 +136,10 @@ function drawActiveVoices(): void {
   for (const x of keyPositions.values()) {
     drawDot(x, y, keyboardBrightness);
   }
+  if (virtualPointer.voice) {
+    const { x, y } = virtualPointerPixel();
+    drawDot(x, y, brightnessForY(y, canvas.height));
+  }
 }
 
 function playLoop(): void {
@@ -148,31 +167,32 @@ function startVoice(freq: number, t: number): Voice {
   osc.frequency.value = freq;
   const filter = audio.createBiquadFilter();
   filter.type = "lowpass";
-  filter.Q.value = 0.8;
+  filter.Q.value = settings.resonance;
   filter.frequency.value = filterFreqForT(freq, t);
   const gain = audio.createGain();
   gain.gain.value = 0;
   // Vibrato depth (lfoGain, in cents) starts at zero and is driven by
   // pointer speed — a held key or a still pointer stays pure.
   const lfo = audio.createOscillator();
-  lfo.frequency.value = VIBRATO_RATE_HZ;
+  lfo.frequency.value = settings.vibratoRateHz;
   const lfoGain = audio.createGain();
   lfoGain.gain.value = 0;
   lfo.connect(lfoGain).connect(osc.detune);
   lfo.start();
   osc.connect(filter).connect(gain).connect(bus);
   osc.start();
-  gain.gain.linearRampToValueAtTime(0.35, audio.currentTime + 0.04);
-  return { osc, gain, filter, lfo, lfoGain, freq };
+  gain.gain.linearRampToValueAtTime(0.35, audio.currentTime + settings.attackS);
+  return { osc, gain, filter, lfo, lfoGain, freq, lastSpeed: 0 };
 }
 
 function stopVoice(voice: Voice): void {
   if (!audioCtx) return;
   const now = audioCtx.currentTime;
   voice.gain.gain.cancelScheduledValues(now);
-  voice.gain.gain.setTargetAtTime(0, now, 0.08);
-  voice.osc.stop(now + 0.5);
-  voice.lfo.stop(now + 0.5);
+  voice.gain.gain.setTargetAtTime(0, now, settings.releaseS);
+  const tail = Math.max(0.1, settings.releaseS * 6);
+  voice.osc.stop(now + tail);
+  voice.lfo.stop(now + tail);
 }
 
 function announcePlaying(): void {
@@ -246,7 +266,8 @@ canvas.addEventListener("pointermove", (e) => {
     const dt = e.timeStamp - last.t;
     const dist = Math.hypot(x - last.x, y - last.y);
     const speed = dt > 0 ? dist / dt : 0;
-    const depth = vibratoCentsForSpeed(speed);
+    voice.lastSpeed = speed;
+    const depth = vibratoCentsForSpeed(speed, settings.vibratoDepthCents);
     voice.lfoGain.gain.setTargetAtTime(depth, audioCtx.currentTime, 0.05);
   }
   pointerLast.set(e.pointerId, { x, y, t: e.timeStamp });
@@ -283,7 +304,86 @@ function redrawKeyboardVoicesStatic(): void {
   }
 }
 
+// A keyboard-only player gets the pad's continuous glide too: with Ctrl
+// held, the arrow keys steer a pointer exactly like a pressed mouse — the
+// first press lands it, held-key repeats drag it, releasing Ctrl lifts it.
+// Speed of travel drives vibrato through the same mapping as a real pointer,
+// so a Ctrl+Arrow sweep and a mouse flick share one expressive language.
+const VIRTUAL_POINTER_STEP = 0.04; // fraction of the pad per repeat
+const virtualPointer = {
+  fx: 0.5,
+  fy: 0.5,
+  voice: undefined as Voice | undefined,
+  last: undefined as { x: number; y: number; t: number } | undefined,
+};
+
+function virtualPointerPixel(): { x: number; y: number } {
+  return { x: virtualPointer.fx * canvas.width, y: virtualPointer.fy * canvas.height };
+}
+
+function moveVirtualPointer(e: KeyboardEvent): void {
+  announcePlaying();
+  switch (e.code) {
+    case "ArrowLeft":
+      virtualPointer.fx -= VIRTUAL_POINTER_STEP;
+      break;
+    case "ArrowRight":
+      virtualPointer.fx += VIRTUAL_POINTER_STEP;
+      break;
+    case "ArrowUp":
+      virtualPointer.fy -= VIRTUAL_POINTER_STEP;
+      break;
+    default:
+      virtualPointer.fy += VIRTUAL_POINTER_STEP;
+  }
+  virtualPointer.fx = Math.min(Math.max(virtualPointer.fx, 0), 1);
+  virtualPointer.fy = Math.min(Math.max(virtualPointer.fy, 0), 1);
+  const { x, y } = virtualPointerPixel();
+  const freq = frequencyForX(x, canvas.width);
+  const brightness = brightnessForY(y, canvas.height);
+  const voice = virtualPointer.voice;
+  if (!voice) {
+    virtualPointer.voice = startVoice(freq, brightness);
+    virtualPointer.last = { x, y, t: e.timeStamp };
+  } else if (audioCtx) {
+    const cutoff = filterFreqForT(freq, brightness);
+    voice.freq = freq;
+    voice.osc.frequency.setTargetAtTime(freq, audioCtx.currentTime, 0.03);
+    voice.filter.frequency.setTargetAtTime(cutoff, audioCtx.currentTime, 0.03);
+    const last = virtualPointer.last;
+    if (last) {
+      const dt = e.timeStamp - last.t;
+      const dist = Math.hypot(x - last.x, y - last.y);
+      const speed = dt > 0 ? dist / dt : 0;
+      voice.lastSpeed = speed;
+      const depth = vibratoCentsForSpeed(speed, settings.vibratoDepthCents);
+      voice.lfoGain.gain.setTargetAtTime(depth, audioCtx.currentTime, 0.05);
+    }
+    virtualPointer.last = { x, y, t: e.timeStamp };
+  }
+  if (reducedMotion) drawVoicePointStatic(x, y, brightness);
+}
+
+function releaseVirtualPointer(): void {
+  if (!virtualPointer.voice) return;
+  stopVoice(virtualPointer.voice);
+  virtualPointer.voice = undefined;
+  virtualPointer.last = undefined;
+}
+
 window.addEventListener("keydown", (e) => {
+  const isArrow =
+    e.code === "ArrowUp" ||
+    e.code === "ArrowDown" ||
+    e.code === "ArrowLeft" ||
+    e.code === "ArrowRight";
+  // Arrows under Ctrl/Cmd steer the virtual pointer; plain Up/Down keep
+  // their brightness job below, untouched.
+  if (isArrow && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    moveVirtualPointer(e);
+    return;
+  }
   if (e.code === "ArrowUp" || e.code === "ArrowDown") {
     e.preventDefault();
     const delta = e.code === "ArrowUp" ? 1 : -1;
@@ -300,6 +400,10 @@ window.addEventListener("keydown", (e) => {
     if (reducedMotion) redrawKeyboardVoicesStatic();
     return;
   }
+  // Modifier chords are browser shortcuts (Ctrl+A select-all, Ctrl+F find),
+  // never notes — playing them would both fight the browser and fire notes
+  // the player didn't ask for.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   const index = KEY_NOTES[e.code];
   if (index === undefined || e.repeat || keyVoices.has(e.code)) return;
   announcePlaying();
@@ -312,6 +416,9 @@ window.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("keyup", (e) => {
+  // Either Ctrl key lifting ends the virtual pointer's glide — that's what
+  // makes it feel like a held mouse button rather than a stuck note.
+  if (e.key === "Control") releaseVirtualPointer();
   const voice = keyVoices.get(e.code);
   if (!voice) return;
   stopVoice(voice);
@@ -334,12 +441,87 @@ function releaseAllVoices(): void {
   for (const voice of pointerVoices.values()) stopVoice(voice);
   pointerVoices.clear();
   pointerLast.clear();
+  releaseVirtualPointer();
 }
 
 window.addEventListener("blur", releaseAllVoices);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) releaseAllVoices();
 });
+
+// Slider wiring — the panel turns constants into performance controls:
+// volume, resonance, and vibrato rate reshape running voices immediately;
+// vibrato depth re-aims voices mid-glide using their last known speed;
+// attack and release shape the next note on and off.
+function eachActiveVoice(fn: (voice: Voice) => void): void {
+  for (const voice of pointerVoices.values()) fn(voice);
+  for (const voice of keyVoices.values()) fn(voice);
+  if (virtualPointer.voice) fn(virtualPointer.voice);
+}
+
+function applyControl(name: string, value: number): void {
+  switch (name) {
+    case "volume":
+      settings.volume = value / 100;
+      if (audioCtx && master) {
+        master.gain.setTargetAtTime(settings.volume, audioCtx.currentTime, 0.02);
+      }
+      break;
+    case "resonance":
+      settings.resonance = value;
+      eachActiveVoice((voice) => {
+        voice.filter.Q.value = value;
+      });
+      break;
+    case "vibrato-rate":
+      settings.vibratoRateHz = value;
+      eachActiveVoice((voice) => {
+        voice.lfo.frequency.value = value;
+      });
+      break;
+    case "vibrato-depth":
+      settings.vibratoDepthCents = value;
+      eachActiveVoice((voice) => {
+        if (!audioCtx) return;
+        const depth = vibratoCentsForSpeed(voice.lastSpeed, value);
+        voice.lfoGain.gain.setTargetAtTime(depth, audioCtx.currentTime, 0.05);
+      });
+      break;
+    case "attack":
+      settings.attackS = value;
+      break;
+    case "release":
+      settings.releaseS = value;
+      break;
+    default:
+      return;
+  }
+}
+
+const CONTROL_FORMATTERS: Record<string, (value: number) => string> = {
+  volume: (value) => `${Math.round(value)}%`,
+  resonance: (value) => value.toFixed(2),
+  "vibrato-rate": (value) => `${value.toFixed(1)} Hz`,
+  "vibrato-depth": (value) => `${Math.round(value)}¢`,
+  attack: (value) => `${Math.round(value * 1000)} ms`,
+  release: (value) => `${Math.round(value * 1000)} ms`,
+};
+
+for (const input of document.querySelectorAll<HTMLInputElement>(
+  "input[data-sound]",
+)) {
+  const name = input.dataset.sound;
+  if (!name) continue;
+  const output = document.querySelector<HTMLOutputElement>(
+    `output[for="${input.id}"]`,
+  );
+  input.addEventListener("input", () => {
+    const value = Number(input.value);
+    applyControl(name, value);
+    const format = CONTROL_FORMATTERS[name];
+    if (output && format) output.textContent = format(value);
+  });
+}
 
 window.addEventListener("resize", resizeCanvas);
 resizeCanvas();

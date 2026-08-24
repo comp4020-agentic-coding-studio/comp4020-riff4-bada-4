@@ -83,10 +83,16 @@ export const KEYBOARD_BRIGHTNESS_STEP = 0.08;
 // speed of pointer travel drives vibrato depth (in cents) on top of the
 // pitch/brightness mapping above.
 export const VIBRATO_RATE_HZ = 5.5;
-const MAX_VIBRATO_CENTS = 40;
+export const DEFAULT_MAX_VIBRATO_CENTS = 40;
 const VIBRATO_FULL_SPEED_PX_PER_MS = 1.5;
 
-export function vibratoCentsForSpeed(speedPxPerMs: number): number {
+// `maxCents` lets a player reshape the depth the speed curve aims at (the
+// on-page Vibrato-depth slider); the default keeps the shipped behaviour.
+export function vibratoCentsForSpeed(
+  speedPxPerMs: number,
+  maxCents: number = DEFAULT_MAX_VIBRATO_CENTS,
+): number {
   const t = Math.min(Math.max(speedPxPerMs, 0) / VIBRATO_FULL_SPEED_PX_PER_MS, 1);
-  return t * MAX_VIBRATO_CENTS;
+  const clampedMax = Math.min(Math.max(maxCents, 0), 120);
+  return t * clampedMax;
 }

@@ -31,12 +31,89 @@
         <canvas
           id="pad"
           tabindex="0"
-          aria-label="Play surface — move your pointer across it, or press A to L, to make sound. Up and Down arrows brighten or darken the tone, even while keys are held"
+          aria-label="Play surface — move your pointer across it, or press A to L, to make sound. Up and Down arrows brighten or darken the tone, even while keys are held. Hold Ctrl with the arrow keys to steer a pointer across the surface."
         ></canvas>
         <p data-testid="hint">
           Click, tap, or press A–L to play. Up/Down arrows change the tone.
+          Ctrl+Arrows steer a pointer around the pad while Ctrl is held.
         </p>
       </div>
+      <!-- Sound-shaping controls the pad itself doesn't reach: everything
+           here was previously a fixed constant in main.ts. -->
+      <section class="controls" aria-label="Sound controls">
+        <div class="control">
+          <label for="ctl-volume">Volume <output for="ctl-volume">50%</output></label>
+          <input
+            id="ctl-volume"
+            data-sound="volume"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value="50"
+          />
+        </div>
+        <div class="control">
+          <label for="ctl-resonance">Resonance <output for="ctl-resonance">0.80</output></label>
+          <input
+            id="ctl-resonance"
+            data-sound="resonance"
+            type="range"
+            min="0.1"
+            max="14"
+            step="0.05"
+            value="0.8"
+          />
+        </div>
+        <div class="control">
+          <label for="ctl-vibrato-rate">Vibrato rate <output for="ctl-vibrato-rate">5.5 Hz</output></label>
+          <input
+            id="ctl-vibrato-rate"
+            data-sound="vibrato-rate"
+            type="range"
+            min="0"
+            max="14"
+            step="0.1"
+            value="5.5"
+          />
+        </div>
+        <div class="control">
+          <label for="ctl-vibrato-depth">Vibrato depth <output for="ctl-vibrato-depth">40¢</output></label>
+          <input
+            id="ctl-vibrato-depth"
+            data-sound="vibrato-depth"
+            type="range"
+            min="0"
+            max="80"
+            step="1"
+            value="40"
+          />
+        </div>
+        <div class="control">
+          <label for="ctl-attack">Attack <output for="ctl-attack">40 ms</output></label>
+          <input
+            id="ctl-attack"
+            data-sound="attack"
+            type="range"
+            min="0.005"
+            max="0.6"
+            step="0.005"
+            value="0.04"
+          />
+        </div>
+        <div class="control">
+          <label for="ctl-release">Release <output for="ctl-release">80 ms</output></label>
+          <input
+            id="ctl-release"
+            data-sound="release"
+            type="range"
+            min="0.02"
+            max="1.2"
+            step="0.01"
+            value="0.08"
+          />
+        </div>
+      </section>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>
